@@ -7,7 +7,7 @@ section.
 
 ### Done
 
-- Read the webhook delivery service repo at `/Users/apple/Desktop/WebHook`.
+- Read the webhook delivery service repo in your WebHook folder.
 - Started it with `docker compose up -d`. Came up clean on the first attempt:
   postgres healthy, migrations applied and exited 0, api up, 2 workers up,
   receiver healthy. **No startup problems needed fixing.**
@@ -18,74 +18,151 @@ section.
 - Created this repo: git on `main`, `.venv`, deps installed and pinned in
   `requirements.txt`.
 - Added `.gitignore` (covers `.env` and `.venv`), `.env.example`, README.
+- **Built the lab stack** (`docker-compose.lab.yml` + `lab/prometheus.yml`,
+  committed in the WebHook repo on branch `incident-investigator-setup`). This
+  is an override only — `docker-compose.yml` and all application code are
+  untouched. It closes gaps 1 and 4 below and adds Prometheus.
+
+### The lab
+
+```bash
+# start
+docker compose -p webhook-lab \
+  -f docker-compose.yml -f docker-compose.lab.yml up -d
+
+# stop (keeps the database volume; add -v to discard it)
+docker compose -p webhook-lab \
+  -f docker-compose.yml -f docker-compose.lab.yml down
+```
+
+Prometheus is on **`localhost:9090`**, scraping every 5s. The api's raw
+`/metrics` is published on `localhost:9091`; worker metrics stay inside the
+network and are reached only via Prometheus.
+
+What the override does, and why:
+
+- **Default network moved to `198.51.100.0/24`** (TEST-NET-3, RFC 5737). This
+  is the fix for gap 4: TEST-NET-3 is absent from the blocklist in
+  `src/lib/ssrf.js`, so the receiver becomes reachable with the SSRF check
+  **fully intact** rather than weakened. No code change, no flag loosened.
+- **`NODE_ENV=test` and `ALLOW_HTTP_WEBHOOKS=true`** on api and worker, so the
+  `http://` receiver URL can be registered and delivered to. `test` rather than
+  `development` for two reasons: `development` switches Pino to `pino-pretty`
+  (breaking JSON logs), and `pino-pretty` is a devDependency that the runtime
+  image omits via `npm ci --omit=dev`, so it would likely crash the logger.
+- **`SSRF_ALLOW_LOOPBACK` left unset** — see bug 5. The lab does not need it.
+- **Prometheus v3.1.0**, pinned. Worker replicas found with `dns_sd_configs`
+  (type A) against the `worker` service name, so Docker's embedded DNS returns
+  one record per replica and scaling needs no config edit. The backlog gauges
+  are dropped from worker targets via `metric_relabel_configs` — see gap 3.
+
+Verified in the lab:
+
+| Claim | Result |
+|---|---|
+| One successful delivery to `http://receiver:4000/webhook` | `outcome:"success"`, `statusCode:200`, `nextStatus:"DELIVERED"`, attempt 1, signature `VALID` |
+| Both workers visible in Prometheus | 2 worker targets up, discovered via `dns_sd: worker`, plus the api target |
+| Exactly one series per backlog gauge | 1 series each, from the api target only — and `deliveries_claimable` reached 6 under a real backlog, confirming the surviving series is the true one, not the zero one |
+| Logs still JSON | every line parsed, not eyeballed: api 13/13, worker 17/17, receiver 2/2, zero non-JSON |
+
+The drop rule was confirmed load-bearing: a worker's raw `:9091` still exports
+both gauges, so without it there would be three series each.
 
 ### Metrics present
 
-Served by `prom-client` on port **9091 inside each container**, separately for
-api, worker-1 and worker-2.
+Served by `prom-client` on port 9091 inside each container, separately for api,
+worker-1 and worker-2; aggregated by the lab's Prometheus.
 
 | Signal | Metric | Verified |
 |--------|--------|----------|
-| Queue depth | `deliveries_claimable`, `deliveries_scheduled` (gauges) | Yes — `deliveries_scheduled` went to 1 with a delivery waiting on backoff |
+| Queue depth | `deliveries_claimable`, `deliveries_scheduled` (gauges) | Yes — reached 6 with a real backlog |
 | Delivery latency | `delivery_duration_seconds` (histogram, label `outcome`) | Yes — `_count` and `_sum` populated per outcome |
-| Delivery failures | `deliveries_total{outcome}` (counter) | Yes — `outcome="retryable"` incremented across both workers |
+| Delivery failures | `deliveries_total{outcome}` (counter) | Yes — `success` and `retryable` both observed |
 
 Also available: `worker_active_jobs`, `worker_poll_cycles_total`, and Node
 default metrics.
 
 ### Open bugs / gaps in the target service
 
-1. **No Prometheus server anywhere in the local stack.** `docker-compose.yml`
-   defines postgres, migrate, api, worker, receiver — no prometheus, no
-   grafana. The README's Grafana dashboard came from Fly.io managed
-   Prometheus in production. So the metrics exist but nothing scrapes or
-   stores them locally; there is no query API and no history to diagnose from.
-   *Suggested fix:* add a prometheus service to compose with a scrape config
-   targeting `api:9091` and `worker:9091`. **Not yet applied — awaiting
-   approval.**
+1. ~~**No Prometheus server anywhere in the local stack.**~~ **Solved in the
+   lab.** `docker-compose.yml` defines only postgres, migrate, api, worker and
+   receiver; the README's Grafana dashboard came from Fly.io managed Prometheus
+   in production, so locally nothing scraped or stored the metrics. The lab
+   override adds Prometheus v3.1.0 on `localhost:9090`. *The base compose file
+   is still without it — the lab is the only local path to stored metrics.*
 
-2. **Port 9091 is not published to the host.** No `ports:` entry on api or
-   worker, so metrics are only reachable from inside the compose network.
-   *Suggested fix:* either publish it, or let a Prometheus container inside the
-   network scrape it (fix 1 makes this moot for the investigator, which would
-   then query Prometheus rather than the raw endpoints).
+2. **Port 9091 is not published to the host** in the base compose file. The lab
+   override publishes it for api only; worker metrics remain internal and are
+   reached through Prometheus, which is the intended path anyway.
 
 3. **Workers never refresh the backlog gauges.** `startBacklogMetricsRefresher()`
    is called in `src/server.js` but not in `src/worker.js`, so each worker's
    `/metrics` reports `deliveries_claimable 0` / `deliveries_scheduled 0`
-   forever. Only the api process has true values. Once Prometheus scrapes all
-   three processes this produces three conflicting series per gauge, two of
-   them permanently zero — any sum or avg across instances is wrong.
-   *Suggested fix:* scrape these gauges only from the api target, or move the
-   refresher out of the api process entirely. Touches application code, so not
-   applied.
+   forever. Only the api process has true values. **Worked around, not fixed:**
+   the lab drops those two gauges from worker targets at scrape time, which
+   yields one correct series instead of three (one true, two permanently zero)
+   that would corrupt any `sum()` or `avg()` across instances. The underlying
+   code bug is still there and would bite any other Prometheus setup.
+   *Real fix: move the refresher out of the api process, or scrape those gauges
+   from api only. Touches application code, so not applied.*
 
-4. **The README's compose quickstart cannot work as written.** It says to
-   register `http://receiver:4000/webhook`, but:
+4. ~~**The README's compose quickstart cannot work as written.**~~ **Solved in
+   the lab** by the TEST-NET-3 subnet. The original failure had three layers:
    - `src/validators/endpoint.validator.js:6` — with `NODE_ENV=production`
-     (what compose sets) only `https` URLs are accepted. Registration fails
-     with `"Must be a valid https:// URL"`. Reproduced.
+     (what compose sets) only `https` URLs are accepted. Registering
+     `http://receiver:4000/webhook` failed with `"Must be a valid https:// URL"`.
+     Reproduced.
    - `src/services/delivery.service.js:61` — http delivery additionally needs
      `ALLOW_HTTP_WEBHOOKS=true`, which compose does not set.
    - `src/lib/ssrf.js:30` — `172.16–172.31` is blocked **unconditionally**;
      only loopback is flag-controlled via `SSRF_ALLOW_LOOPBACK`. The receiver
-     sits at `172.19.0.2`, so container-to-container delivery is blocked no
-     matter what the two flags are set to.
+     sat at `172.19.0.2`, so container-to-container delivery was blocked no
+     matter what the two flags were set to. This is the layer that made the
+     problem unfixable by configuration alone *within the default subnet*, and
+     the reason the fix had to be a different subnet rather than a looser flag.
 
-   Net effect: no successful delivery is reachable from inside compose. Only
-   failure paths are. The host-mode workflow in the README (api on the host,
-   `http://localhost:4000/webhook`, `SSRF_ALLOW_LOOPBACK=true`) does work,
-   because loopback is flag-controlled.
-   *Suggested fix:* a dev-only SSRF allowance for private ranges, or document
-   host mode as the only working end-to-end path. Touches application code, so
-   not applied.
+   *The base compose file still has this problem — the quickstart in the target
+   repo's README remains wrong as written.*
+
+5. **`z.coerce.boolean()` makes every boolean env var true.** `src/config/env.js`
+   coerces `ALLOW_HTTP_WEBHOOKS` and `SSRF_ALLOW_LOOPBACK` with
+   `z.coerce.boolean()`, which is `Boolean(value)` — and `Boolean("false") === true`,
+   as is `Boolean("0")`, `Boolean("off")` and `Boolean("no")`. So
+   **`SSRF_ALLOW_LOOPBACK=false` switches loopback allowance ON**, the exact
+   opposite of what it reads as. Verified against the pinned zod 4.4.3: every
+   string tested coerced to `true` except the empty string. So the only values
+   that yield a real `false` are an unset variable (via `.default(false)`) or
+   an empty one — and `SSRF_ALLOW_LOOPBACK=` is not something anyone writes
+   deliberately.
+
+   This is the most dangerous item on this list: it silently disables an SSRF
+   control in the direction of *less* safety, and it does so in response to
+   config that looks explicitly correct. Anyone hardening the service by
+   writing `SSRF_ALLOW_LOOPBACK=false` would achieve the reverse.
+   *Real fix: parse with something like*
+   `z.enum(['true','false']).transform(v => v === 'true')` *or a preprocess step
+   that treats `"false"`/`"0"`/`""` as false. Touches application code, so not
+   applied.* The lab deliberately leaves both flags that would be affected
+   either unset (`SSRF_ALLOW_LOOPBACK`) or genuinely intended as true
+   (`ALLOW_HTTP_WEBHOOKS`), so the lab is correct either way.
 
 ### Decisions
 
 - **Read signals from Prometheus, not from the raw `/metrics` endpoints.** A
-  diagnosis needs history ("latency rose over the last 10 minutes"), and a
-  bare `/metrics` scrape only gives one instant. This is what makes gap 1
-  blocking rather than cosmetic.
+  diagnosis needs history ("latency rose over the last 10 minutes"), and a bare
+  `/metrics` scrape only gives one instant. This is what made gap 1 blocking
+  rather than cosmetic, and why the lab exists.
+- **Lab as an override file under its own project name**, rather than editing
+  `docker-compose.yml`. The production compose file stays honest about what
+  production looks like, and the lab's loosened settings can never be deployed
+  by accident. Cost: the two projects cannot run simultaneously, because the
+  base file pins `container_name` on api, postgres and migrate.
+- **Fix the SSRF obstacle with a subnet, not a flag.** Moving to TEST-NET-3
+  leaves the SSRF blocklist fully armed; loosening `SSRF_ALLOW_LOOPBACK` or
+  adding a private-range exemption would have meant testing the investigator
+  against a service whose defences differ from production.
+- **Discover worker replicas by DNS, not static targets**, so scaling the
+  worker to reproduce a fault does not require editing the scrape config.
 - **Pin only direct dependencies** in `requirements.txt` and let transitives
   resolve, rather than committing a full `pip freeze`.
 - **`openai` SDK against a configurable base URL** (`LLM_BASE_URL`) rather than
@@ -95,13 +172,13 @@ default metrics.
 
 ### Next steps
 
-- [ ] Decide on gap 1 and add a Prometheus service to the webhook compose file.
 - [ ] Write the `Diagnosis` pydantic model *(by hand — not for Claude)*.
 - [ ] Write `diagnose()` *(by hand — not for Claude)*.
-- [ ] Build the signal collectors: Prometheus range queries + container log
-      reader.
-- [ ] Decide how to inject faults reproducibly for testing. The receiver
-      already supports `FLAKY_FAILURES`; the circuit breaker and SSRF paths
-      give deterministic failure modes. See the target repo's
-      `FAILURE_MODES.md`.
+- [ ] Build the signal collectors: Prometheus range queries against
+      `localhost:9090/api/v1/query_range`, plus a container log reader.
+- [ ] Decide how to inject faults reproducibly. The receiver's `?mode=` param
+      (`fail`, `reject`, `timeout`, `ratelimit`, `badsig`, `flaky`) gives
+      deterministic failure modes; the circuit breaker and SSRF paths give more.
+      See the target repo's `FAILURE_MODES.md`.
 - [ ] First end-to-end run against a real injected fault.
+- [ ] Consider reporting bugs 3 and 5 upstream in the target repo.
