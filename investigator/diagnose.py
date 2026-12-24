@@ -7,6 +7,7 @@ import json
 from openai import OpenAI
 from pydantic import ValidationError
 
+from investigator.evidence import find_evidence_problems
 from investigator.models import Diagnosis
 
 #: The ``source_id`` the model must cite when it quotes the alert itself.
@@ -106,7 +107,8 @@ def diagnose(alert_text: str, client: OpenAI, model: str) -> Diagnosis:
         The validated diagnosis.
 
     Raises:
-        DiagnosisError: The reply was empty or failed validation twice.
+        DiagnosisError: Twice over, the reply was empty, failed validation, or
+            cited evidence that is not in the alert.
         Exception: Network and API errors from ``client`` propagate untouched;
             they are not retried here.
     """
@@ -114,6 +116,9 @@ def diagnose(alert_text: str, client: OpenAI, model: str) -> Diagnosis:
         {"role": "system", "content": _system_message()},
         {"role": "user", "content": _user_message(alert_text)},
     ]
+
+    # The alert is the only source so far; retrieval will add more later.
+    sources = {ALERT_SOURCE_ID: alert_text}
 
     last_error = ""
 
@@ -131,9 +136,17 @@ def diagnose(alert_text: str, client: OpenAI, model: str) -> Diagnosis:
             last_error = "The reply was empty. No JSON object was returned."
         else:
             try:
-                return Diagnosis.model_validate_json(reply)
+                diagnosis = Diagnosis.model_validate_json(reply)
             except ValidationError as exc:
                 last_error = str(exc)
+            else:
+                # Shape is right; now check the quotes are real.
+                problems = find_evidence_problems(diagnosis, sources)
+                if not problems:
+                    return diagnosis
+                last_error = "The evidence does not hold up:\n" + "\n".join(
+                    f"- {problem}" for problem in problems
+                )
 
         if attempt < MAX_ATTEMPTS:
             messages.extend(_correction_messages(reply, last_error))
