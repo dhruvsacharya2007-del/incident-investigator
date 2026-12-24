@@ -27,11 +27,24 @@ cp .env.example .env     # then fill in LLM_BASE_URL, LLM_API_KEY, LLM_MODEL
 
 ## Running the target service
 
-The webhook service runs under Docker Compose from its own repo:
+Run it from your WebHook folder. Use the **lab** stack, not the plain one: the
+base `docker-compose.yml` has no Prometheus, and its default network puts the
+receiver on a 172.x address that the service's SSRF guard blocks
+unconditionally, so no delivery can ever succeed inside it.
 
 ```bash
-cd /Users/apple/Desktop/WebHook
-docker compose up -d
+# start
+docker compose -p webhook-lab \
+  -f docker-compose.yml -f docker-compose.lab.yml up -d
+
+# stop (keeps the database volume)
+docker compose -p webhook-lab \
+  -f docker-compose.yml -f docker-compose.lab.yml down
+```
+
+Add `-v` to `down` only to discard the lab database as well.
+
+```bash
 curl -s localhost:3000/health          # {"status":"ok","db":"connected"}
 ```
 
@@ -40,26 +53,67 @@ curl -s localhost:3000/health          # {"status":"ok","db":"connected"}
 | API | `localhost:3000` |
 | Receiver | `localhost:4000` |
 | Postgres | `localhost:5432` |
-| Metrics | port `9091` **inside** each container — not published to the host |
+| **Prometheus** | **`localhost:9090`** |
+| API raw metrics | `localhost:9091/metrics` (published by the lab override) |
+| Worker raw metrics | port `9091` inside each worker container, not published |
 
-Metrics are served per process (api, worker-1, worker-2), each on its own
-`:9091/metrics`. To read them today:
+The lab runs under its own project name, so it has its own database volume
+(`webhook-lab_webhook_pgdata`) and does not share data with the plain `webhook`
+project. Because the base file pins `container_name` on api, postgres and
+migrate, **the two projects cannot run at the same time** — bring one down
+before starting the other.
+
+### Registering the receiver
+
+The receiver verifies signatures, so it needs the signing secret of the
+endpoint it is receiving for. Register first, then restart it with that secret:
 
 ```bash
-docker exec webhook_api node -e \
-  "fetch('http://localhost:9091/metrics').then(r=>r.text()).then(console.log)"
+curl -s -X POST localhost:3000/endpoints \
+  -H 'Content-Type: application/json' \
+  -d '{"url":"http://receiver:4000/webhook","eventTypes":["lab.delivery"]}'
+# -> copy signingSecret from the response (shown once)
+
+RECEIVER_SECRET=whsec_... docker compose -p webhook-lab \
+  -f docker-compose.yml -f docker-compose.lab.yml \
+  up -d --force-recreate receiver
+
+curl -s -X POST localhost:3000/events \
+  -H 'Content-Type: application/json' -H 'Idempotency-Key: demo-1' \
+  -d '{"eventType":"lab.delivery","payload":{"amount":2000}}'
 ```
+
+The receiver also simulates failure modes via a `?mode=` query param on the
+webhook URL: `fail` (500), `reject` (400), `timeout` (hang), `ratelimit` (429
+with `Retry-After`), `badsig` (401), `flaky` (fails `FLAKY_FAILURES` times then
+succeeds). Register an endpoint whose URL carries the mode to drive that path.
 
 ## Signals available
 
-**Metrics** (`prom-client`): `deliveries_total{outcome}`,
-`delivery_duration_seconds` (histogram), `deliveries_claimable`,
-`deliveries_scheduled`, `worker_active_jobs`, `worker_poll_cycles_total`,
-plus Node default metrics.
+**Metrics** — query Prometheus at `localhost:9090`, not the raw endpoints: a
+diagnosis needs history ("latency rose over the last 10 minutes"), and a bare
+`/metrics` scrape is a single instant. Scrape interval is 5s.
 
-**Logs**: structured JSON via Pino, one object per line, on stdout. Delivery
+| Signal | Metric |
+|--------|--------|
+| Queue depth | `deliveries_claimable`, `deliveries_scheduled` (gauges, api only) |
+| Delivery latency | `delivery_duration_seconds` (histogram, label `outcome`) |
+| Delivery failures | `deliveries_total{outcome}` (counter) |
+| Worker liveness | `worker_poll_cycles_total`, `worker_active_jobs` |
+
+Targets carry a `role` label: `api` or `worker`. Worker replicas are discovered
+by DNS, so a scaled worker appears automatically.
+
+**Logs** — structured JSON via Pino, one object per line, on stdout. Delivery
 attempts carry `correlationId`, `deliveryId`, `attemptNumber`, `outcome`,
-`statusCode`, `durationMs`, `error` and `nextStatus`.
+`statusCode`, `durationMs`, `error` and `nextStatus`. The `correlationId` is
+propagated across processes and through retries, which is what lets a single
+incident be reconstructed end to end.
+
+```bash
+docker compose -p webhook-lab \
+  -f docker-compose.yml -f docker-compose.lab.yml logs -f worker
+```
 
 ## Tests
 
