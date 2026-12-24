@@ -29,6 +29,22 @@ INVALID_REPLY = """\
   "explanation": ""
 }"""
 
+# Schema-valid, but the quote is nowhere in ALERT: validation passes and the
+# evidence check is what has to catch it.
+BAD_QUOTE_REPLY = """\
+{
+  "root_cause": "worker_down",
+  "confidence": 0.91,
+  "evidence": [
+    {
+      "source_id": "alert",
+      "quote": "both workers have stopped polling entirely",
+      "claim": "Neither worker is alive."
+    }
+  ],
+  "explanation": "Both workers are down."
+}"""
+
 ALERT = "ALERT: deliveries_claimable has risen to 240 over 10 minutes."
 
 
@@ -118,3 +134,27 @@ def test_empty_reply_is_retried():
 
     assert result.root_cause is RootCause.WORKER_DOWN
     assert len(client.calls) == 2, "an empty reply must be retried like an invalid one"
+
+
+def test_bad_quote_is_retried_then_succeeds():
+    client = FakeClient([BAD_QUOTE_REPLY, VALID_REPLY])
+
+    result = diagnose(ALERT, client, "test-model")
+
+    assert result.evidence[0].quote in ALERT, "the accepted quote must be real"
+    assert len(client.calls) == 2, "an unquotable reply must be retried once"
+
+    retry_messages = client.calls[1]["messages"]
+    appended = "\n".join(m["content"] for m in retry_messages[len(client.calls[0]["messages"]):])
+    assert "both workers have stopped polling entirely" in appended, (
+        "the retry must tell the model which quote did not check out"
+    )
+
+
+def test_bad_quotes_twice_raises():
+    client = FakeClient([BAD_QUOTE_REPLY, BAD_QUOTE_REPLY])
+
+    with pytest.raises(DiagnosisError):
+        diagnose(ALERT, client, "test-model")
+
+    assert len(client.calls) == 2, "there must be exactly one retry, not more"
