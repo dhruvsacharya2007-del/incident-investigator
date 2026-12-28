@@ -10,8 +10,13 @@ structured JSON logs), and asks an LLM to explain what is going wrong and why.
 
 ## Status
 
-Scaffold only. The `Diagnosis` model and the `diagnose()` function are not
-written yet — they are being written by hand. See `docs/PROGRESS.md`.
+The diagnosis path is in place and tested: the `Diagnosis` model, `diagnose()`
+with a single validation retry, quote checking against the cited source, and a
+read-only `get_metric` tool over Prometheus. 59 tests pass, none of them
+touching the network.
+
+Not done yet: the agent loop, log retrieval, scoring, and a first real
+end-to-end run against an injected fault. See `docs/PROGRESS.md`.
 
 ## Setup
 
@@ -124,7 +129,24 @@ pytest
 ## Layout
 
 ```
+investigator/
+  models.py         Diagnosis, Evidence, RootCause
+  diagnose.py       diagnose(): prompt, one validation retry, DiagnosisError
+  evidence.py       find_evidence_problems(): quotes checked against sources
+  tools.py          get_metric(): read-only Prometheus queries + tool schema
+tests/              pytest suite; no network, the LLM and HTTP are faked
+scripts/
+  try_diagnose.py   one real alert through diagnose()
+  try_tool_call.py  one full tool-call round trip
+pytest.ini          pythonpath and testpaths
 .env.example        LLM config template
 requirements.txt    direct dependencies
 docs/PROGRESS.md    what's done, decisions, bugs, next steps
+```
+
+Both scripts make real API calls and are run as modules from the repo root:
+
+```bash
+python -m scripts.try_diagnose
+python -m scripts.try_tool_call
 ```
