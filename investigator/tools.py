@@ -38,6 +38,13 @@ ALLOWED_METRICS: dict[str, str] = {
     "worker_poll_cycles_total": COUNTER,
 }
 
+#: The api process also exports the worker_* families, permanently at 0,
+#: because they share one prom-client registry. Those series are not just noise
+#: — a zero poll-cycle rate reads exactly like a dead worker — so worker_*
+#: metrics are filtered to the processes that actually run the loop.
+WORKER_ROLE_SELECTOR = '{role="worker"}'
+WORKER_PREFIX = "worker_"
+
 MIN_WINDOW_MINUTES = 1
 MAX_WINDOW_MINUTES = 60
 
@@ -49,6 +56,16 @@ RATE_WINDOW = "1m"
 #: How many points to print per series. Statistics are computed over every
 #: point returned, not just these.
 MAX_POINTS_SHOWN = 10
+
+#: A series is called stale, or late to start, when its gap from the window's
+#: edge exceeds this many steps. Prometheus aligns range points to the step, so
+#: the last point can legitimately sit one step short of the end; two steps
+#: leaves a step of slack.
+EDGE_TOLERANCE_STEPS = 2
+
+#: Floor for that tolerance, so a short window with a 5s step does not report
+#: ordinary scrape lag as an outage.
+MIN_EDGE_TOLERANCE_SECONDS = 30
 
 HTTP_TIMEOUT_SECONDS = 10.0
 
@@ -67,19 +84,20 @@ def build_query(metric: str) -> str:
     and gauges are read raw.
     """
     kind = ALLOWED_METRICS[metric]
+    selector = WORKER_ROLE_SELECTOR if metric.startswith(WORKER_PREFIX) else ""
 
     if kind == COUNTER:
-        return f"rate({metric}[{RATE_WINDOW}])"
+        return f"rate({metric}{selector}[{RATE_WINDOW}])"
 
     if kind == HISTOGRAM:
         # Summed by le and outcome: the quantile needs the whole bucket ladder,
         # and outcome is the label worth keeping them apart by.
         return (
             f"histogram_quantile({QUANTILE}, sum by (le, outcome) "
-            f"(rate({metric}_bucket[{RATE_WINDOW}])))"
+            f"(rate({metric}_bucket{selector}[{RATE_WINDOW}])))"
         )
 
-    return metric
+    return f"{metric}{selector}"
 
 
 def choose_step(window_minutes: int) -> int:
@@ -123,6 +141,24 @@ def fetch_range(
     return response.json()
 
 
+def _format_clock(timestamp: float) -> str:
+    """Wall clock in UTC. Always UTC: the lab, the model and the reader may
+    each sit in a different zone, and a diagnosis is about ordering events."""
+    return time.strftime("%H:%M:%S", time.gmtime(timestamp))
+
+
+def _format_gap(seconds: float) -> str:
+    """A duration a model can read: 45s, 5m, 1h 5m."""
+    seconds = int(round(seconds))
+    if seconds < 60:
+        return f"{seconds}s"
+    minutes, remainder = divmod(seconds, 60)
+    if minutes < 60:
+        return f"{minutes}m"
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours}h {minutes}m" if minutes else f"{hours}h"
+
+
 def _format_number(value: float) -> str:
     """Four significant figures, so 240 stays 240 and 0.0523 keeps its detail."""
     return f"{value:.4g}"
@@ -148,7 +184,7 @@ def _thin(values: list[Any], limit: int) -> list[Any]:
 
 def _format_point(point: list[Any]) -> str:
     timestamp, raw = point[0], point[1]
-    clock = time.strftime("%H:%M:%S", time.localtime(float(timestamp)))
+    clock = _format_clock(float(timestamp))
     try:
         value = float(raw)
     except (TypeError, ValueError):
@@ -156,11 +192,54 @@ def _format_point(point: list[Any]) -> str:
     return f"{clock} {'NaN' if math.isnan(value) else _format_number(value)}"
 
 
-def format_range(payload: dict[str, Any], metric: str, window_minutes: int) -> str:
+def _edge_notes(
+    points: list[Any], window_start: float, window_end: float, tolerance: float
+) -> list[str]:
+    """Flag a series that stops early or starts late inside the window.
+
+    A series that simply ends is the signal that something died — a worker that
+    stopped scraping leaves its last point behind and nothing after it. Reported
+    loudly, because the absence is easy for a model to read as "nothing to see".
+    """
+    notes: list[str] = []
+    timestamps = []
+    for point in points:
+        try:
+            timestamps.append(float(point[0]))
+        except (TypeError, ValueError, IndexError):
+            continue
+    if not timestamps:
+        return notes
+
+    first, last = min(timestamps), max(timestamps)
+
+    if window_end - last > tolerance:
+        notes.append(
+            f"STOPPED REPORTING at {_format_clock(last)} UTC, "
+            f"{_format_gap(window_end - last)} before the window ended"
+        )
+
+    if first - window_start > tolerance:
+        notes.append(
+            f"STARTED REPORTING at {_format_clock(first)} UTC, "
+            f"{_format_gap(first - window_start)} after the window began"
+        )
+
+    return notes
+
+
+def format_range(
+    payload: dict[str, Any],
+    metric: str,
+    window_minutes: int,
+    window_end: float,
+) -> str:
     """Turn a ``query_range`` payload into compact text for the model.
 
     Knows nothing about Prometheus the server — only the shape of its reply —
-    so a recorded payload formats identically to a live one.
+    so a recorded payload formats identically to a live one. ``window_end`` is
+    the instant the query asked about, needed to tell a series that is merely
+    short from one that stopped reporting partway through.
     """
     if payload.get("status") != "success":
         reason = payload.get("error") or "no reason given"
@@ -174,9 +253,14 @@ def format_range(payload: dict[str, Any], metric: str, window_minutes: int) -> s
             f"window, or nothing has exercised that code path."
         )
 
+    step = choose_step(window_minutes)
+    tolerance = max(EDGE_TOLERANCE_STEPS * step, MIN_EDGE_TOLERANCE_SECONDS)
+    window_start = window_end - window_minutes * 60
+
     header = (
-        f"{metric} over the last {window_minutes} minutes "
-        f"({describe_units(metric)}, {len(series_list)} series)"
+        f"{metric} over the last {window_minutes} minutes, ending "
+        f"{_format_clock(window_end)} UTC "
+        f"({describe_units(metric)}, {len(series_list)} series, times in UTC)"
     )
     lines = [header]
 
@@ -208,8 +292,11 @@ def format_range(payload: dict[str, Any], metric: str, window_minutes: int) -> s
         else:
             lines.append(f"    no finite values ({len(points)} points, all NaN)")
 
+        for note in _edge_notes(points, window_start, window_end, tolerance):
+            lines.append(f"    {note}")
+
         shown = " | ".join(_format_point(p) for p in _thin(points, MAX_POINTS_SHOWN))
-        lines.append(f"    {shown}")
+        lines.append(f"    points (UTC): {shown}")
 
     return "\n".join(lines)
 
@@ -254,7 +341,7 @@ def get_metric(
             f"got {window_minutes!r}."
         )
 
-    if math.isnan(as_float) or as_float != int(as_float):
+    if math.isnan(as_float) or math.isinf(as_float) or as_float != int(as_float):
         return (
             f"{ERROR_PREFIX} window_minutes must be a whole number of minutes, "
             f"got {window_minutes!r}."
@@ -280,11 +367,65 @@ def get_metric(
     except ValueError as exc:
         return f"{ERROR_PREFIX} Prometheus at {target} returned something that is not JSON: {exc}"
 
-    return format_range(payload, metric, window)
+    return format_range(payload, metric, window, end)
 
 
-#: The OpenAI tool definition for :func:`get_metric`. The enum is generated
-#: from the allowlist, so the two can never disagree.
+#: What each metric does and does not show. A model that reads
+#: worker_active_jobs == 0 as "the worker is dead" will diagnose the wrong
+#: fault, so each entry states its blind spot as plainly as its use.
+METRIC_DESCRIPTIONS: dict[str, str] = {
+    "up": (
+        "Whether Prometheus can reach each process: 1 or 0, one series per "
+        "target. This is the best check for whether something is alive, because "
+        "Prometheus reports it itself — the series stays present and goes to 0 "
+        "when a process stops answering, rather than disappearing. It cannot "
+        "show whether a reachable process is doing any useful work."
+    ),
+    "worker_poll_cycles_total": (
+        "Whether the worker delivery loop is running, as a per-second rate. "
+        "About 1 per second when idle; much lower when deliveries are slow, "
+        "because a cycle spends its time delivering rather than polling. A rate "
+        "of 0 means the loop has stopped. Only worker processes are returned. "
+        "It cannot show whether deliveries are succeeding, only that the loop "
+        "is turning."
+    ),
+    "worker_active_jobs": (
+        "Deliveries in progress right now. 0 is entirely normal when idle, so "
+        "this does NOT show whether a worker is alive — use up or "
+        "worker_poll_cycles_total for that. Sustained high values mean "
+        "deliveries are taking a long time to finish. Only worker processes are "
+        "returned."
+    ),
+    "deliveries_claimable": (
+        "Deliveries ready to be picked up now — the queue depth that matters "
+        "for a backlog. Reported by the api process only, so expect exactly one "
+        "series. Rising means work is arriving faster than it is drained. It "
+        "cannot show why it is rising."
+    ),
+    "deliveries_scheduled": (
+        "Deliveries waiting for a future retry time, not yet claimable. A large "
+        "value next to a small deliveries_claimable means work is failing and "
+        "backing off rather than queueing up. It cannot distinguish a first "
+        "attempt scheduled ahead from a retry after a failure."
+    ),
+    "deliveries_total": (
+        "Delivery attempts by outcome as a per-second rate, labelled success, "
+        "retryable and so on. A rate of 0 across every outcome means nothing is "
+        "being delivered at all. It counts attempts rather than distinct "
+        "deliveries, so retries inflate it and it cannot tell a first attempt "
+        "from a retry. A missing outcome label means that outcome has never "
+        "occurred at all — not that it occurred zero times recently."
+    ),
+    "delivery_duration_seconds": (
+        "Delivery latency as a p95 in seconds, labelled by outcome. It returns "
+        "NaN when nothing was delivered during the window, because a quantile "
+        "over no observations is undefined — so it cannot show whether anything "
+        "is alive, only how slow real deliveries were when they happened."
+    ),
+}
+
+#: The OpenAI tool definition for :func:`get_metric`. The enum and the per-metric
+#: guidance are both generated from the allowlist, so they cannot disagree.
 GET_METRIC_TOOL: dict[str, Any] = {
     "type": "function",
     "function": {
@@ -302,14 +443,10 @@ GET_METRIC_TOOL: dict[str, Any] = {
                 "metric": {
                     "type": "string",
                     "enum": sorted(ALLOWED_METRICS),
-                    "description": (
-                        "Which metric to read. deliveries_claimable and "
-                        "deliveries_scheduled are queue depth; deliveries_total is "
-                        "delivery outcomes by outcome label; "
-                        "delivery_duration_seconds is delivery latency; "
-                        "worker_poll_cycles_total and worker_active_jobs show "
-                        "whether workers are alive; up shows which targets are "
-                        "being scraped."
+                    "description": "Which metric to read.\n\n"
+                    + "\n".join(
+                        f"- {name}: {METRIC_DESCRIPTIONS[name]}"
+                        for name in sorted(ALLOWED_METRICS)
                     ),
                 },
                 "window_minutes": {
