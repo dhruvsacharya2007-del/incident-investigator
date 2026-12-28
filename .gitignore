@@ -20,3 +20,6 @@ dist/
 .vscode/
 .idea/
 .DS_Store
+
+# Local-only agent instructions
+CLAUDE.md
