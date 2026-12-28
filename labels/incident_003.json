@@ -1,0 +1,49 @@
+{
+  "incident_id": "incident_003",
+  "true_cause": "database_lock",
+  "fault_name": "database_lock",
+  "reset_counts": {
+    "events": 0,
+    "deliveries": 0,
+    "attempts": 0
+  },
+  "endpoints": [
+    {
+      "id": "1c7dbf6a-c549-417e-a243-dd7caa08e1e0",
+      "event_type": "lab.alpha",
+      "url": "http://receiver:4000/webhook"
+    },
+    {
+      "id": "a467bed1-1027-4bf9-a33b-fa387d28ecb7",
+      "event_type": "lab.beta",
+      "url": "http://receiver:4000/webhook"
+    },
+    {
+      "id": "b1b1a80d-6da4-46b4-9118-2eb0441f6665",
+      "event_type": "lab.gamma",
+      "url": "http://receiver:4000/webhook"
+    }
+  ],
+  "queue_depth_at_start": 0.0,
+  "applied_at_utc": "2026-12-28T07:30:50+00:00",
+  "applied_at_epoch": 1798443050.79366,
+  "details": {
+    "lock_mode": "AccessExclusiveLock",
+    "lock_table": "deliveries",
+    "session_application_name": "psql"
+  },
+  "recording_start_utc": "2026-12-28T07:25:50+00:00",
+  "recording_end_utc": "2026-12-28T07:35:51+00:00",
+  "log_record_count": 3399,
+  "traffic_during_recording": {
+    "posted": 1950,
+    "rejected": 150,
+    "timed_out": 2,
+    "unreachable": 0
+  },
+  "health_after_heal": {
+    "deliveries_readable": true,
+    "lock_still_held": false,
+    "healthy": true
+  }
+}

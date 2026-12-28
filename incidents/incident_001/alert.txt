@@ -1,0 +1,11 @@
+ALERT: webhook-delivery / delivery-health (incident_001)
+
+deliveries_claimable   peak 1480, now 1480
+deliveries_scheduled   peak 0
+success rate           0.00/s
+retryable rate         0.00/s
+
+No deliveries have completed successfully.
+The claimable queue reached 1480 and is not draining.
+
+Deliveries are not reaching subscribers as expected. Please investigate.

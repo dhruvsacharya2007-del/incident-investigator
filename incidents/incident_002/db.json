@@ -1,0 +1,111 @@
+{
+  "statement_timeout_ms": 3000,
+  "delivery_counts_by_status": {
+    "status": "ok",
+    "rows": [
+      {
+        "status": "DELIVERED",
+        "count": 2558
+      },
+      {
+        "status": "DELIVERING",
+        "count": 10
+      },
+      {
+        "status": "FAILED",
+        "count": 9
+      },
+      {
+        "status": "PENDING",
+        "count": 1483
+      }
+    ]
+  },
+  "oldest_pending": {
+    "status": "ok",
+    "rows": [
+      {
+        "oldest_created_at": "2026-12-28 07:19:13.415",
+        "age_seconds": 300,
+        "pending_count": 1483
+      }
+    ]
+  },
+  "breaker_state": {
+    "status": "ok",
+    "rows": [
+      {
+        "id": "1c7dbf6a-c549-417e-a243-dd7caa08e1e0",
+        "failure_count": 0,
+        "breaker_open_until": "2026-12-28 07:24:24.864",
+        "enabled": true
+      },
+      {
+        "id": "a467bed1-1027-4bf9-a33b-fa387d28ecb7",
+        "failure_count": 0,
+        "breaker_open_until": "2026-12-28 07:24:14.834",
+        "enabled": true
+      },
+      {
+        "id": "b1b1a80d-6da4-46b4-9118-2eb0441f6665",
+        "failure_count": 0,
+        "breaker_open_until": "2026-12-28 07:24:04.803",
+        "enabled": true
+      }
+    ]
+  },
+  "pg_stat_activity": {
+    "status": "ok",
+    "rows": [
+      {
+        "pid": 69007,
+        "application_name": "",
+        "state": "idle",
+        "wait_event_type": "Client",
+        "wait_event": "ClientRead",
+        "query_age_seconds": 1346,
+        "query": "\n    SELECT\n      count(*) FILTER (WHERE \"nextRetryAt\" <= NOW()) AS claimable,\n      count(*) FILTER (WHERE \"nextRetryAt\" >  NOW()) AS scheduled\n    FROM deliveries\n    WHERE status = 'PENDING'::\"DeliveryStatus\"\n  "
+      },
+      {
+        "pid": 69998,
+        "application_name": "",
+        "state": "idle",
+        "wait_event_type": "Client",
+        "wait_event": "ClientRead",
+        "query_age_seconds": 680,
+        "query": "\n    UPDATE deliveries\n    SET status = 'PENDING'::\"DeliveryStatus\",\n        \"claimedAt\" = NULL,\n        \"attemptCount\" = \"attemptCount\" + 1,\n        \"updatedAt\" = NOW()\n    WHERE status = 'DELIVERING'::\"DeliveryStatus\"\n      AND \"claimedAt\" < NOW() - ($1 * INTERVAL '1 second')\n    RETURNING id\n  "
+      },
+      {
+        "pid": 70943,
+        "application_name": "",
+        "state": "idle",
+        "wait_event_type": "Client",
+        "wait_event": "ClientRead",
+        "query_age_seconds": 9,
+        "query": "SELECT \"public\".\"endpoints\".\"id\", \"public\".\"endpoints\".\"url\", \"public\".\"endpoints\".\"signingSecret\", \"public\".\"endpoints\".\"eventTypes\", \"public\".\"endpoints\".\"enabled\", \"public\".\"endpoints\".\"deliverySequence\", \"public\".\"endpoints\".\"failureCount\", \"public\".\"endpoints\".\"breakerOpenUntil\", \"public\".\"endpoints\".\"createdAt\", \"public\".\"endpoints\".\"updatedAt\" FROM \"public\".\"endpoints\" WHERE \"public\".\"endpoints\".\"id\" IN ($1) OFFSET $2"
+      },
+      {
+        "pid": 71157,
+        "application_name": "",
+        "state": "idle",
+        "wait_event_type": "Client",
+        "wait_event": "ClientRead",
+        "query_age_seconds": 9,
+        "query": "SELECT \"public\".\"endpoints\".\"id\", \"public\".\"endpoints\".\"url\", \"public\".\"endpoints\".\"signingSecret\", \"public\".\"endpoints\".\"eventTypes\", \"public\".\"endpoints\".\"enabled\", \"public\".\"endpoints\".\"deliverySequence\", \"public\".\"endpoints\".\"failureCount\", \"public\".\"endpoints\".\"breakerOpenUntil\", \"public\".\"endpoints\".\"createdAt\", \"public\".\"endpoints\".\"updatedAt\" FROM \"public\".\"endpoints\" WHERE \"public\".\"endpoints\".\"id\" IN ($1) OFFSET $2"
+      },
+      {
+        "pid": 71237,
+        "application_name": "",
+        "state": "idle",
+        "wait_event_type": "Client",
+        "wait_event": "ClientRead",
+        "query_age_seconds": 0,
+        "query": "COMMIT"
+      }
+    ]
+  },
+  "pg_locks": {
+    "status": "ok",
+    "rows": []
+  }
+}

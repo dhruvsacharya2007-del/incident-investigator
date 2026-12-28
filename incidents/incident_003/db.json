@@ -1,0 +1,200 @@
+{
+  "statement_timeout_ms": 3000,
+  "delivery_counts_by_status": {
+    "status": "timeout",
+    "statement_timeout_ms": 3000,
+    "detail": "the query did not complete; the table was not readable in time"
+  },
+  "oldest_pending": {
+    "status": "timeout",
+    "statement_timeout_ms": 3000,
+    "detail": "the query did not complete; the table was not readable in time"
+  },
+  "breaker_state": {
+    "status": "ok",
+    "rows": [
+      {
+        "id": "1c7dbf6a-c549-417e-a243-dd7caa08e1e0",
+        "failure_count": 0,
+        "breaker_open_until": null,
+        "enabled": true
+      },
+      {
+        "id": "a467bed1-1027-4bf9-a33b-fa387d28ecb7",
+        "failure_count": 0,
+        "breaker_open_until": null,
+        "enabled": true
+      },
+      {
+        "id": "b1b1a80d-6da4-46b4-9118-2eb0441f6665",
+        "failure_count": 0,
+        "breaker_open_until": null,
+        "enabled": true
+      }
+    ]
+  },
+  "pg_stat_activity": {
+    "status": "ok",
+    "rows": [
+      {
+        "pid": 71601,
+        "application_name": "",
+        "state": "active",
+        "wait_event_type": "Lock",
+        "wait_event": "relation",
+        "query_age_seconds": 306,
+        "query": "\n    UPDATE deliveries d\n    SET status = 'DELIVERING'::\"DeliveryStatus\",\n        \"claimedAt\" = NOW(),\n        \"updatedAt\" = NOW()\n    WHERE d.id IN (\n      SELECT dd.id FROM deliveries dd\n      JOIN endpoints e ON e.id = dd.\"endpointId\"\n      WHERE dd.status = 'PENDING'::\"DeliveryStatus\"\n        AND dd.\"nextRetryAt\" <= NOW()\n        AND (e.\"breakerOpenUntil\" IS NULL OR e.\"breakerOpenUntil\" <= NOW())\n      ORDER BY dd.\"endpointSeq\" ASC NULLS LAST, dd.\"nextRetryAt\" ASC\n      LIMIT $1\n       FOR UPDATE OF dd SKIP LOCKED\n    )\n    RETURNING d.id\n  "
+      },
+      {
+        "pid": 71822,
+        "application_name": "",
+        "state": "active",
+        "wait_event_type": "Lock",
+        "wait_event": "relation",
+        "query_age_seconds": 307,
+        "query": "INSERT INTO \"public\".\"deliveries\" (\"endpointSeq\",\"id\",\"eventId\",\"endpointId\",\"status\",\"attemptCount\",\"nextRetryAt\",\"correlationId\",\"createdAt\",\"updatedAt\") VALUES ($1,$2,$3,$4,CAST($5::text AS \"public\".\"DeliveryStatus\"),$6,$7,$8,$9,$10) ON CONFLICT DO NOTHING"
+      },
+      {
+        "pid": 71831,
+        "application_name": "",
+        "state": "active",
+        "wait_event_type": "Lock",
+        "wait_event": "relation",
+        "query_age_seconds": 304,
+        "query": "\n    UPDATE deliveries\n    SET status = 'PENDING'::\"DeliveryStatus\",\n        \"claimedAt\" = NULL,\n        \"attemptCount\" = \"attemptCount\" + 1,\n        \"updatedAt\" = NOW()\n    WHERE status = 'DELIVERING'::\"DeliveryStatus\"\n      AND \"claimedAt\" < NOW() - ($1 * INTERVAL '1 second')\n    RETURNING id\n  "
+      },
+      {
+        "pid": 71969,
+        "application_name": "",
+        "state": "active",
+        "wait_event_type": "Lock",
+        "wait_event": "relation",
+        "query_age_seconds": 306,
+        "query": "\n    UPDATE deliveries d\n    SET status = 'DELIVERING'::\"DeliveryStatus\",\n        \"claimedAt\" = NOW(),\n        \"updatedAt\" = NOW()\n    WHERE d.id IN (\n      SELECT dd.id FROM deliveries dd\n      JOIN endpoints e ON e.id = dd.\"endpointId\"\n      WHERE dd.status = 'PENDING'::\"DeliveryStatus\"\n        AND dd.\"nextRetryAt\" <= NOW()\n        AND (e.\"breakerOpenUntil\" IS NULL OR e.\"breakerOpenUntil\" <= NOW())\n      ORDER BY dd.\"endpointSeq\" ASC NULLS LAST, dd.\"nextRetryAt\" ASC\n      LIMIT $1\n       FOR UPDATE OF dd SKIP LOCKED\n    )\n    RETURNING d.id\n  "
+      },
+      {
+        "pid": 72006,
+        "application_name": "psql",
+        "state": "idle in transaction",
+        "wait_event_type": "Client",
+        "wait_event": "ClientRead",
+        "query_age_seconds": 307,
+        "query": "LOCK TABLE deliveries IN ACCESS EXCLUSIVE MODE;"
+      },
+      {
+        "pid": 72021,
+        "application_name": "",
+        "state": "active",
+        "wait_event_type": "Lock",
+        "wait_event": "relation",
+        "query_age_seconds": 304,
+        "query": "INSERT INTO \"public\".\"deliveries\" (\"endpointSeq\",\"id\",\"eventId\",\"endpointId\",\"status\",\"attemptCount\",\"nextRetryAt\",\"correlationId\",\"createdAt\",\"updatedAt\") VALUES ($1,$2,$3,$4,CAST($5::text AS \"public\".\"DeliveryStatus\"),$6,$7,$8,$9,$10) ON CONFLICT DO NOTHING"
+      },
+      {
+        "pid": 72022,
+        "application_name": "",
+        "state": "active",
+        "wait_event_type": "Lock",
+        "wait_event": "relation",
+        "query_age_seconds": 304,
+        "query": "\n    UPDATE deliveries\n    SET status = 'PENDING'::\"DeliveryStatus\",\n        \"claimedAt\" = NULL,\n        \"attemptCount\" = \"attemptCount\" + 1,\n        \"updatedAt\" = NOW()\n    WHERE status = 'DELIVERING'::\"DeliveryStatus\"\n      AND \"claimedAt\" < NOW() - ($1 * INTERVAL '1 second')\n    RETURNING id\n  "
+      }
+    ]
+  },
+  "pg_locks": {
+    "status": "ok",
+    "rows": [
+      {
+        "pid": 71601,
+        "mode": "RowExclusiveLock",
+        "granted": false,
+        "relation": "deliveries",
+        "application_name": ""
+      },
+      {
+        "pid": 71822,
+        "mode": "RowExclusiveLock",
+        "granted": false,
+        "relation": "deliveries",
+        "application_name": ""
+      },
+      {
+        "pid": 71822,
+        "mode": "AccessShareLock",
+        "granted": true,
+        "relation": "endpoints",
+        "application_name": ""
+      },
+      {
+        "pid": 71822,
+        "mode": "RowExclusiveLock",
+        "granted": true,
+        "relation": "endpoints",
+        "application_name": ""
+      },
+      {
+        "pid": 71822,
+        "mode": "RowExclusiveLock",
+        "granted": true,
+        "relation": "events",
+        "application_name": ""
+      },
+      {
+        "pid": 71831,
+        "mode": "RowExclusiveLock",
+        "granted": false,
+        "relation": "deliveries",
+        "application_name": ""
+      },
+      {
+        "pid": 71969,
+        "mode": "RowExclusiveLock",
+        "granted": false,
+        "relation": "deliveries",
+        "application_name": ""
+      },
+      {
+        "pid": 72006,
+        "mode": "AccessExclusiveLock",
+        "granted": true,
+        "relation": "deliveries",
+        "application_name": "psql"
+      },
+      {
+        "pid": 72021,
+        "mode": "RowExclusiveLock",
+        "granted": false,
+        "relation": "deliveries",
+        "application_name": ""
+      },
+      {
+        "pid": 72021,
+        "mode": "AccessShareLock",
+        "granted": true,
+        "relation": "endpoints",
+        "application_name": ""
+      },
+      {
+        "pid": 72021,
+        "mode": "RowExclusiveLock",
+        "granted": true,
+        "relation": "endpoints",
+        "application_name": ""
+      },
+      {
+        "pid": 72021,
+        "mode": "RowExclusiveLock",
+        "granted": true,
+        "relation": "events",
+        "application_name": ""
+      },
+      {
+        "pid": 72022,
+        "mode": "RowExclusiveLock",
+        "granted": false,
+        "relation": "deliveries",
+        "application_name": ""
+      }
+    ]
+  }
+}

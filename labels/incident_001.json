@@ -1,0 +1,50 @@
+{
+  "incident_id": "incident_001",
+  "true_cause": "worker_down",
+  "fault_name": "workers_down",
+  "reset_counts": {
+    "events": 0,
+    "deliveries": 0,
+    "attempts": 0
+  },
+  "endpoints": [
+    {
+      "id": "1c7dbf6a-c549-417e-a243-dd7caa08e1e0",
+      "event_type": "lab.alpha",
+      "url": "http://receiver:4000/webhook"
+    },
+    {
+      "id": "a467bed1-1027-4bf9-a33b-fa387d28ecb7",
+      "event_type": "lab.beta",
+      "url": "http://receiver:4000/webhook"
+    },
+    {
+      "id": "b1b1a80d-6da4-46b4-9118-2eb0441f6665",
+      "event_type": "lab.gamma",
+      "url": "http://receiver:4000/webhook"
+    }
+  ],
+  "queue_depth_at_start": 0.0,
+  "applied_at_utc": "2026-12-28T07:05:21+00:00",
+  "applied_at_epoch": 1798441521.648799,
+  "details": {
+    "killed_containers": [
+      "webhook-lab-worker-1",
+      "webhook-lab-worker-2"
+    ]
+  },
+  "recording_start_utc": "2026-12-28T07:00:21+00:00",
+  "recording_end_utc": "2026-12-28T07:10:22+00:00",
+  "log_record_count": 4498,
+  "traffic_during_recording": {
+    "posted": 3534,
+    "rejected": 0,
+    "timed_out": 0,
+    "unreachable": 0
+  },
+  "health_after_heal": {
+    "workers_running": 2,
+    "workers_polling": 2,
+    "healthy": true
+  }
+}

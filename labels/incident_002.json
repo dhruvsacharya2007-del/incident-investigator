@@ -1,0 +1,52 @@
+{
+  "incident_id": "incident_002",
+  "true_cause": "receiver_timeout",
+  "fault_name": "receiver_timeout",
+  "reset_counts": {
+    "events": 0,
+    "deliveries": 0,
+    "attempts": 0
+  },
+  "endpoints": [
+    {
+      "id": "1c7dbf6a-c549-417e-a243-dd7caa08e1e0",
+      "event_type": "lab.alpha",
+      "url": "http://receiver:4000/webhook"
+    },
+    {
+      "id": "a467bed1-1027-4bf9-a33b-fa387d28ecb7",
+      "event_type": "lab.beta",
+      "url": "http://receiver:4000/webhook"
+    },
+    {
+      "id": "b1b1a80d-6da4-46b4-9118-2eb0441f6665",
+      "event_type": "lab.gamma",
+      "url": "http://receiver:4000/webhook"
+    }
+  ],
+  "queue_depth_at_start": 1.0,
+  "applied_at_utc": "2026-12-28T07:19:12+00:00",
+  "applied_at_epoch": 1798442352.609823,
+  "details": {
+    "previous_urls": {
+      "1c7dbf6a-c549-417e-a243-dd7caa08e1e0": "http://receiver:4000/webhook",
+      "a467bed1-1027-4bf9-a33b-fa387d28ecb7": "http://receiver:4000/webhook",
+      "b1b1a80d-6da4-46b4-9118-2eb0441f6665": "http://receiver:4000/webhook"
+    },
+    "url_suffix_applied": "?mode=timeout"
+  },
+  "recording_start_utc": "2026-12-28T07:14:12+00:00",
+  "recording_end_utc": "2026-12-28T07:24:12+00:00",
+  "log_record_count": 4699,
+  "traffic_during_recording": {
+    "posted": 4065,
+    "rejected": 0,
+    "timed_out": 0,
+    "unreachable": 0
+  },
+  "health_after_heal": {
+    "endpoints_with_query_string": 0,
+    "success_rate_per_second": 17.8,
+    "healthy": true
+  }
+}

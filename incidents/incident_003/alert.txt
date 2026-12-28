@@ -1,0 +1,10 @@
+ALERT: webhook-delivery / delivery-health (incident_003)
+
+deliveries_claimable   peak 4, now 1
+deliveries_scheduled   peak 0
+success rate           0.00/s
+retryable rate         0.00/s
+
+No deliveries have completed successfully.
+
+Deliveries are not reaching subscribers as expected. Please investigate.

@@ -1,0 +1,12 @@
+ALERT: webhook-delivery / delivery-health (incident_002)
+
+deliveries_claimable   peak 1336, now 1336
+deliveries_scheduled   peak 28
+success rate           0.00/s
+retryable rate         0.64/s
+
+No deliveries have completed successfully.
+The claimable queue reached 1336 and is not draining.
+Deliveries are being retried at 0.64/s.
+
+Deliveries are not reaching subscribers as expected. Please investigate.

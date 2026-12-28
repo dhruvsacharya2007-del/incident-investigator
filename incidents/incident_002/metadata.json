@@ -1,0 +1,17 @@
+{
+  "incident_id": "incident_002",
+  "recording_start_utc": "2026-12-28T07:14:12+00:00",
+  "recording_end_utc": "2026-12-28T07:24:12+00:00",
+  "duration_seconds": 600,
+  "metrics_step_seconds": 5,
+  "log_services": [
+    "api",
+    "worker"
+  ],
+  "event_types": [
+    "lab.alpha",
+    "lab.beta",
+    "lab.gamma"
+  ],
+  "endpoint_count": 3
+}
