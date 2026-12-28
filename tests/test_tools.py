@@ -172,7 +172,11 @@ def test_descriptions_appear_in_the_tool_definition():
 def test_liveness_guidance_is_explicit():
     # The distinction the model most needs: 0 active jobs is not a dead worker.
     assert "does NOT show whether a worker is alive" in METRIC_DESCRIPTIONS["worker_active_jobs"]
-    assert "best check for whether something is alive" in METRIC_DESCRIPTIONS["up"]
+    # up is NOT simply "the liveness check": a dead target's series disappears,
+    # so silence is the signal, and an absent 0 proves nothing.
+    assert "could not be reached" in METRIC_DESCRIPTIONS["up"]
+    assert "never means the process is healthy" in METRIC_DESCRIPTIONS["up"]
+    assert "not evidence that nothing died" in METRIC_DESCRIPTIONS["up"]
     assert "1 per second when idle" in METRIC_DESCRIPTIONS["worker_poll_cycles_total"]
 
 

@@ -3,6 +3,107 @@
 Running log for the incident investigator. Newest entries at the top of each
 section.
 
+## 2026-12-28 — Day 3: the lab, recordings and replay
+
+### Done
+
+- **`lab/`, the fault-injection lab** (11 modules). Drives the webhook-lab
+  stack: ~5 events/s across three endpoints, one event type each so posted
+  events and deliveries stay 1:1. Three faults, each a context manager with
+  `inject` / `heal` / `verify_healthy` — workers SIGKILLed, endpoints pointed
+  at the receiver's hanging path, and an `ACCESS EXCLUSIVE` lock held on
+  `deliveries` from a session with psql's ordinary `application_name`.
+- **Healing is guaranteed three ways**: the fault's `__exit__`, the recorder's
+  `try/finally`, and `SIGINT`/`SIGTERM` turned into an exception so Ctrl+C
+  unwinds through those blocks instead of leaving a table locked.
+- **Three incidents recorded** (`incidents/incident_001..003`), 10 minutes each
+  at a 5s step: 5 minutes healthy, then 5 with the condition applied. Verified
+  free of interior gaps — no sleep or stall during any recording.
+- **Replay** (`Recording` + `source=` on `get_metric`): the same tool answers
+  from a recorded `metrics.json`, with the recording's end as "now", the same
+  formatter, a note when the window outruns the data, and a `TOOL ERROR` when
+  the recorded query differs from `build_query`.
+- **`scripts/try_replay.py`** runs the tool loop on an incident's alert against
+  its recording, and refuses any path under `labels/`.
+- **`scripts/try_tool_call.py` now loops** up to 5 LLM calls, printing each
+  `finish_reason` and token usage, and says so plainly when a reply has neither
+  text nor tool calls or the limit is reached.
+- `get_metric` gained a `TOOL ERROR:` prefix on every failure (but not on "no
+  data"), UTC timestamps, `STOPPED REPORTING` / `STARTED REPORTING` notes, a
+  `role="worker"` filter on `worker_*`, and one description per metric stating
+  what it cannot show.
+- 199 tests, none touching the network or an LLM.
+
+### What the three recordings look like
+
+| Incident | Queue | Metrics | Database |
+|---|---|---|---|
+| 001 `worker_down` | 0 → **1480** | both worker `up` series go 1→0 then stop ~290s early | `PENDING` 1502, oldest 301s, **no locks** |
+| 002 `receiver_timeout` | 1 → **1336** | nothing stops; success → 0, retryable → 0.36, **p95 10.9s** | `DELIVERING` 10 stuck, **breakers open** |
+| 003 `database_lock` | peak **4** | nothing stops, nothing spikes; success and poll rate both → 0 while `up` stays 1 | reads **time out**; 6 sessions on `Lock/relation`, `AccessExclusiveLock` held |
+
+### Decisions
+
+- **Docker scoped by compose-project label, never by name prefix.**
+  `webhook_api`, `webhook_postgres` and `webhook_migrate` carry no
+  `webhook-lab` prefix, so a name filter would miss them and could match a
+  stranger.
+- **A blocked database read is recorded as a result, not an error.** "This
+  query could not complete" is the evidence an engineer would have.
+- **Missing JSON from psql is an error, never "no rows".** Falling back to `[]`
+  would present a failed read as a real, empty measurement — a failure dressed
+  as a finding.
+- **Alerts carry queue depth and delivery rates only.** No scrape targets, no
+  worker or database hints: those are findings, and naming them in the alert
+  hands over the conclusion.
+- **Alerts are built from the recorded window, not an instant query.** An
+  instant `up` taken after the fact reported "1 of 1 targets up" while the
+  recording beside it showed two going to zero — a summary contradicting its
+  own data.
+- **Rates ignore series that stopped reporting**, so a dead worker's last
+  reading cannot be presented as current throughput.
+- **Leaks are closed structurally, not by care.** `collect.py` never learns
+  which fault is active; URLs lose query strings; the receiver's logs are never
+  read; each finished incident is scanned for the configured secret before its
+  label is written; and the leak test reads *inside* the gzip, since a scanner
+  that reads compressed bytes as text passes everything.
+- **Logs stored gzipped**, about 9x smaller — 24 incidents would otherwise add
+  roughly 70 MB.
+- **`labels/` sits outside `incidents/`**, and `investigator/` is tested to hold
+  no reference to either folder. The caller loads a recording and passes the
+  data in, so the diagnoser cannot reach its own answer key.
+
+- **`incident_002` stays labelled `receiver_timeout`.** Its breakers did open
+  during the recording, and the evidence shows it — but they opened *because*
+  of the timeouts and used the normal cooldown, so the breaker is the service
+  working as designed, not the fault. `breaker_misconfigured` is reserved for a
+  breaker whose own settings are wrong. A diagnosis naming the breaker has
+  stopped one step short of the cause.
+- **The investigator is never told its data is recorded.** `try_replay.py`
+  gives it the recording's end time as the current time and nothing else, and
+  no tool output says "recording" — tested. A replayed diagnosis therefore
+  means what a live one would, which is the only thing that makes replay worth
+  having.
+- **`up` corrected.** It previously claimed the series "stays present and goes
+  to 0". For DNS-discovered worker targets it goes to 0 briefly and then
+  disappears, so the description now says that a series reported as STOPPED
+  REPORTING means the process could not be reached — and that the absence of a
+  0 is not evidence nothing died.
+
+### Next steps
+
+- [ ] A log-reading tool and a database tool, both read-only and both
+      replayable from a recording the same way `get_metric` is.
+- [ ] Then the agent loop: `diagnose()` driving all three tools until it can
+      name a root cause with quoted evidence.
+- [ ] Record the remaining incidents once the tools are settled. **Vary the
+      phase durations**: all three recordings so far run 5 minutes healthy and
+      5 minutes broken, so the fault always begins at exactly the midpoint. A
+      set of 24 built that way can be answered by looking halfway along the
+      window instead of at the evidence, and would reward a diagnoser that
+      learned the shape of the exercise rather than the shape of the fault.
+      Randomise both phases, and keep the real timings in `labels/` only.
+
 ## 2026-12-28 — Day 2: the diagnosis path
 
 ### Done

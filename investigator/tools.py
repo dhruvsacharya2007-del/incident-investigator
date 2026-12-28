@@ -15,6 +15,7 @@ from __future__ import annotations
 import math
 import os
 import time
+from dataclasses import dataclass
 from typing import Any
 
 import httpx
@@ -301,10 +302,107 @@ def format_range(
     return "\n".join(lines)
 
 
+@dataclass(frozen=True)
+class Recording:
+    """Recorded metrics to read instead of live Prometheus.
+
+    ``metrics`` maps a metric name to ``{"query": ..., "payload": ...}``, exactly
+    as a recording stores it. ``end_time`` is the instant the recording stopped,
+    which becomes "now" for every window measured against it.
+
+    This module never opens a file. The caller loads a recording and passes the
+    data in, so nothing here knows where recordings are kept.
+    """
+
+    metrics: dict[str, Any]
+    end_time: float
+
+
+def _slice_payload(payload: dict[str, Any], start: float, end: float) -> dict[str, Any]:
+    """A copy of ``payload`` holding only points inside [start, end].
+
+    A series falling entirely outside the window is kept with no points rather
+    than dropped, so the formatter still names it: a series that exists but has
+    nothing to say in this window is itself informative.
+    """
+    result = []
+    for series in payload.get("data", {}).get("result", []) or []:
+        kept = []
+        for point in series.get("values", []) or []:
+            try:
+                at = float(point[0])
+            except (TypeError, ValueError, IndexError):
+                continue
+            if start <= at <= end:
+                kept.append(point)
+        result.append({**series, "values": kept})
+    return {**payload, "data": {**payload.get("data", {}), "result": result}}
+
+
+def _earliest_timestamp(payload: dict[str, Any]) -> float | None:
+    earliest = None
+    for series in payload.get("data", {}).get("result", []) or []:
+        for point in series.get("values", []) or []:
+            try:
+                at = float(point[0])
+            except (TypeError, ValueError, IndexError):
+                continue
+            if earliest is None or at < earliest:
+                earliest = at
+    return earliest
+
+
+def _replay(metric: str, window: int, recording: Recording) -> str:
+    """Answer from a recording, through the same formatter as a live read."""
+    entry = recording.metrics.get(metric)
+    if entry is None:
+        available = ", ".join(sorted(recording.metrics)) or "none"
+        return (
+            f"{ERROR_PREFIX} no data is available for {metric!r}. "
+            f"Data is available for: {available}."
+        )
+
+    if "payload" not in entry and "error" in entry:
+        return f"{ERROR_PREFIX} reading {metric} failed: {entry['error']}"
+
+    expected = build_query(metric)
+    recorded = entry.get("query")
+    if recorded != expected:
+        # An operator-facing mismatch: data captured by an older build of
+        # build_query. Answering from it would quietly reproduce whatever that
+        # build got wrong, so it is refused rather than served.
+        return (
+            f"{ERROR_PREFIX} the stored data for {metric} was gathered with a "
+            f"different query and cannot be compared. Stored: {recorded!r}. "
+            f"Expected: {expected!r}."
+        )
+
+    payload = entry.get("payload")
+    if not isinstance(payload, dict):
+        return f"{ERROR_PREFIX} the stored data for {metric} is unreadable."
+
+    window_start = recording.end_time - window * 60
+    sliced = _slice_payload(payload, window_start, recording.end_time)
+    text = format_range(sliced, metric, window, recording.end_time)
+
+    earliest = _earliest_timestamp(payload)
+    tolerance = EDGE_TOLERANCE_STEPS * choose_step(window)
+    if earliest is not None and earliest - window_start > tolerance:
+        note = (
+            f"NOTE: data begins at {_format_clock(earliest)} UTC, "
+            f"{_format_gap(earliest - window_start)} after the start of the "
+            f"{window}-minute window requested. There is no data before then."
+        )
+        return f"{note}\n{text}"
+
+    return text
+
+
 def get_metric(
     metric: str,
     window_minutes: int,
     *,
+    source: Recording | None = None,
     base_url: str | None = None,
     client: httpx.Client | None = None,
 ) -> str:
@@ -313,6 +411,9 @@ def get_metric(
     Args:
         metric: A key of :data:`ALLOWED_METRICS`. Raw PromQL is never accepted.
         window_minutes: How far back to look, 1 to 60.
+        source: A :class:`Recording` to read instead of live Prometheus. Its
+            ``end_time`` is treated as "now", so the window is measured back
+            from the end of the recording, not from the real clock.
         base_url: Prometheus base URL. Defaults to :data:`DEFAULT_BASE_URL`.
         client: An ``httpx.Client`` to use instead of opening one.
 
@@ -354,6 +455,9 @@ def get_metric(
             f"and {MAX_WINDOW_MINUTES}, got {window}."
         )
 
+    if source is not None:
+        return _replay(metric, window, source)
+
     target = base_url or DEFAULT_BASE_URL
     end = time.time()
     start = end - window * 60
@@ -376,10 +480,12 @@ def get_metric(
 METRIC_DESCRIPTIONS: dict[str, str] = {
     "up": (
         "Whether Prometheus can reach each process: 1 or 0, one series per "
-        "target. This is the best check for whether something is alive, because "
-        "Prometheus reports it itself — the series stays present and goes to 0 "
-        "when a process stops answering, rather than disappearing. It cannot "
-        "show whether a reachable process is doing any useful work."
+        "target. When a process dies, its series may go to 0 briefly and then "
+        "disappear, because the target is dropped from service discovery. A "
+        "series reported as STOPPED REPORTING therefore means that process "
+        "could not be reached — it never means the process is healthy, and the "
+        "absence of a 0 is not evidence that nothing died. It cannot show "
+        "whether a reachable process is doing any useful work."
     ),
     "worker_poll_cycles_total": (
         "Whether the worker delivery loop is running, as a per-second rate. "
