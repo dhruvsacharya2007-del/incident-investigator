@@ -37,6 +37,26 @@ def test_invented_quote_fails():
     assert "alert" in problems[0], "must name the source_id"
 
 
+def test_short_quote_fails():
+    # "240" really is in ALERT, so only the length rule can reject it.
+    diagnosis = build("alert", "240")
+
+    problems = find_evidence_problems(diagnosis, SOURCES)
+
+    assert len(problems) == 1
+    assert "too short" in problems[0]
+    assert "240" in problems[0], "must quote the offending text"
+
+
+def test_whitespace_padded_short_quote_fails():
+    diagnosis = build("alert", "   240   ")
+
+    problems = find_evidence_problems(diagnosis, SOURCES)
+
+    assert len(problems) == 1, "length is measured after stripping whitespace"
+    assert "too short" in problems[0]
+
+
 def test_unknown_source_id_fails():
     diagnosis = build("receiver_logs", "deliveries_claimable has risen to 240")
 
