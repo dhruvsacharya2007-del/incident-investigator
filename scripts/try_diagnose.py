@@ -1,8 +1,8 @@
 """Run one real alert through diagnose() against the configured LLM.
 
 Usage:
-    python scripts/try_diagnose.py                 # built-in sample alert
-    python scripts/try_diagnose.py "ALERT: ..."    # your own alert text
+    python -m scripts.try_diagnose                 # built-in sample alert
+    python -m scripts.try_diagnose "ALERT: ..."    # your own alert text
 
 Reads LLM_BASE_URL, LLM_API_KEY and LLM_MODEL from .env. This is the only
 script here that makes a real API call, so it is kept out of the test suite.
