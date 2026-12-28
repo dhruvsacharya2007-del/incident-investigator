@@ -38,6 +38,13 @@ def test_confidence_above_one_fails():
         Diagnosis.model_validate(data)
 
 
+def test_confidence_below_zero_fails():
+    data = valid_data()
+    data["confidence"] = -0.1
+    with pytest.raises(ValidationError):
+        Diagnosis.model_validate(data)
+
+
 def test_empty_evidence_fails():
     data = valid_data()
     data["evidence"] = []
