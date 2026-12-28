@@ -3,6 +3,59 @@
 Running log for the incident investigator. Newest entries at the top of each
 section.
 
+## 2026-12-28 — Day 2: the diagnosis path
+
+### Done
+
+- **`Diagnosis` pydantic model** (`investigator/models.py`), with the
+  `RootCause` enum, `Evidence`, a 0–1 `confidence` bound and `min_length=1` on
+  evidence so a diagnosis can never come back uncited. Four validation tests.
+- **`diagnose()`** (`investigator/diagnose.py`): builds the system prompt from
+  `Diagnosis.model_json_schema()` so prompt and model cannot drift, labels the
+  alert with `source_id` `"alert"`, requests `response_format=json_object`, and
+  validates the reply with `model_validate_json`. An empty or invalid reply is
+  shown its own output plus the error and retried **once**; a second failure
+  raises `DiagnosisError`. Network and API errors are deliberately not caught,
+  so they surface instead of being retried as if they were bad replies.
+- **Quote checking** (`investigator/evidence.py`):
+  `find_evidence_problems()` compares every `quote` back against the source it
+  cites, rejecting an unknown `source_id`, a quote that is not an exact
+  substring, and a quote under 10 characters after stripping. `diagnose()` runs
+  it after validation and feeds any problems into the same single retry. This
+  closes the gap validation cannot: a schema-valid reply citing an invented
+  quote at `confidence 0.91` is caught only here.
+- **`scripts/try_diagnose.py`** for one real alert against the configured LLM.
+  Not run yet — no end-to-end call has been made.
+- 16 tests passing, none of them touching the network: the OpenAI client is
+  faked with canned replies.
+- `CLAUDE.md` untracked and gitignored; it is local-only from now on.
+
+### Decisions
+
+- **Retry exactly once, and only for a bad reply.** A second bad reply means
+  the model is not going to fix it, and retrying a network error here would
+  hide a real outage behind a confusing `DiagnosisError`.
+- **Show the model its own bad output** on the retry, as a real `assistant`
+  turn followed by a `user` correction, rather than describing the failure in
+  one message. An empty reply skips the assistant turn, since the chat APIs
+  reject an assistant message with empty content.
+- **Pass pydantic's error text through verbatim.** It names the field, the
+  rejected value and the constraint, which is exactly what the retry needs.
+- **Quotes must be exact substrings, with no normalisation.** A false reject
+  costs one retry; a false accept corrupts the diagnosis. This will need
+  loosening once multi-line logs become sources.
+- **Minimum quote length of 10 characters.** A three-character quote is a
+  substring of almost any source and proves nothing about whether the model
+  read it.
+- **`sources` as a dict keyed by `source_id`**, so adding Prometheus and log
+  sources later is a one-line change in `diagnose()` and no change at all in
+  `find_evidence_problems()`.
+
+### Next steps
+
+- [ ] First real call: run `python -m scripts.try_diagnose` against the LLM.
+- [ ] Build the signal collectors (see Day 1's list below).
+
 ## 2026-12-24 — Day 1: setup
 
 ### Done
@@ -41,8 +94,8 @@ network and are reached only via Prometheus.
 
 What the override does, and why:
 
-- **Default network moved to `198.51.100.0/24`** (TEST-NET-3, RFC 5737). This
-  is the fix for gap 4: TEST-NET-3 is absent from the blocklist in
+- **Default network moved to `198.51.100.0/24`** (TEST-NET-2, RFC 5737). This
+  is the fix for gap 4: TEST-NET-2 is absent from the blocklist in
   `src/lib/ssrf.js`, so the receiver becomes reachable with the SSRF check
   **fully intact** rather than weakened. No code change, no flag loosened.
 - **`NODE_ENV=test` and `ALLOW_HTTP_WEBHOOKS=true`** on api and worker, so the
@@ -107,7 +160,7 @@ default metrics.
    from api only. Touches application code, so not applied.*
 
 4. ~~**The README's compose quickstart cannot work as written.**~~ **Solved in
-   the lab** by the TEST-NET-3 subnet. The original failure had three layers:
+   the lab** by the TEST-NET-2 subnet. The original failure had three layers:
    - `src/validators/endpoint.validator.js:6` — with `NODE_ENV=production`
      (what compose sets) only `https` URLs are accepted. Registering
      `http://receiver:4000/webhook` failed with `"Must be a valid https:// URL"`.
@@ -157,7 +210,7 @@ default metrics.
   production looks like, and the lab's loosened settings can never be deployed
   by accident. Cost: the two projects cannot run simultaneously, because the
   base file pins `container_name` on api, postgres and migrate.
-- **Fix the SSRF obstacle with a subnet, not a flag.** Moving to TEST-NET-3
+- **Fix the SSRF obstacle with a subnet, not a flag.** Moving to TEST-NET-2
   leaves the SSRF blocklist fully armed; loosening `SSRF_ALLOW_LOOPBACK` or
   adding a private-range exemption would have meant testing the investigator
   against a service whose defences differ from production.
@@ -167,13 +220,9 @@ default metrics.
   resolve, rather than committing a full `pip freeze`.
 - **`openai` SDK against a configurable base URL** (`LLM_BASE_URL`) rather than
   a hardcoded provider, so the model can be swapped without code changes.
-- **Deliberately not written yet:** the `Diagnosis` model and the `diagnose()`
-  function. Being written by hand as a learning exercise — leave them alone.
 
 ### Next steps
 
-- [ ] Write the `Diagnosis` pydantic model *(by hand — not for Claude)*.
-- [ ] Write `diagnose()` *(by hand — not for Claude)*.
 - [ ] Build the signal collectors: Prometheus range queries against
       `localhost:9090/api/v1/query_range`, plus a container log reader.
 - [ ] Decide how to inject faults reproducibly. The receiver's `?mode=` param
