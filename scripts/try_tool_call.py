@@ -1,7 +1,8 @@
-"""One full tool-call round trip against the configured LLM.
+"""A short tool-calling loop against the configured LLM.
 
-Prints each step: the question, the tool the model asked for, what the tool
-returned, and the model's final answer.
+Asks the model, runs whatever tools it requests, and asks again, until it
+replies with text and no tool calls or the call limit is reached. Prints every
+step, each finish_reason, and token usage per call and in total.
 
 Usage:
     python -m scripts.try_tool_call
@@ -33,6 +34,10 @@ SYSTEM = (
     "guess at numbers. When you answer, quote the figures you were given."
 )
 
+#: Most LLM calls one question may cost. Each round is one call, so a model
+#: that keeps asking for tools is stopped rather than left to spin.
+MAX_LLM_CALLS = 5
+
 RULE = "-" * 70
 
 
@@ -59,6 +64,16 @@ def run_tool_call(call) -> str:
     return get_metric(args.get("metric"), args.get("window_minutes"))
 
 
+def describe_usage(usage) -> str:
+    """One line of token accounting, tolerant of providers that omit fields."""
+    if usage is None:
+        return "tokens: not reported"
+    prompt = getattr(usage, "prompt_tokens", None)
+    completion = getattr(usage, "completion_tokens", None)
+    total = getattr(usage, "total_tokens", None)
+    return f"tokens: prompt {prompt}, completion {completion}, total {total}"
+
+
 def main() -> int:
     load_dotenv()
 
@@ -79,45 +94,76 @@ def main() -> int:
         {"role": "user", "content": question},
     ]
 
-    banner("STEP 1 — question")
+    banner("QUESTION")
     print(question)
 
-    first = client.chat.completions.create(
-        model=model, messages=messages, tools=[GET_METRIC_TOOL]
-    )
-    message = first.choices[0].message
+    spent = 0
 
-    banner("STEP 2 — what the model asked for")
-    if not message.tool_calls:
-        print("The model answered without calling the tool:\n")
-        print(message.content or "(empty reply)")
-        return 0
-
-    for call in message.tool_calls:
-        print(f"  {call.function.name}({call.function.arguments})  id={call.id}")
-
-    # Echo the assistant turn back as the provider sent it. exclude_unset keeps
-    # every field the provider actually set, extras included, and drops only
-    # defaults it never sent — so Gemini-style backends get their own fields
-    # back verbatim without us inventing nulls they did not send.
-    messages.append(message.model_dump(exclude_unset=True))
-
-    banner("STEP 3 — what the tool returned")
-    for call in message.tool_calls:
-        result = run_tool_call(call)
-        print(result)
-        print()
-        messages.append(
-            {"role": "tool", "tool_call_id": call.id, "content": result}
+    for round_number in range(1, MAX_LLM_CALLS + 1):
+        completion = client.chat.completions.create(
+            model=model, messages=messages, tools=[GET_METRIC_TOOL]
         )
+        choice = completion.choices[0]
+        message = choice.message
 
-    second = client.chat.completions.create(
-        model=model, messages=messages, tools=[GET_METRIC_TOOL]
+        total = getattr(completion.usage, "total_tokens", None)
+        if isinstance(total, int):
+            spent += total
+
+        banner(f"LLM CALL {round_number} of {MAX_LLM_CALLS}")
+        print(f"finish_reason: {choice.finish_reason}")
+        print(describe_usage(completion.usage))
+
+        text = (message.content or "").strip()
+        tool_calls = list(message.tool_calls or [])
+
+        if text:
+            print(f"\ntext:\n{text}")
+        if tool_calls:
+            print("\ntools requested:")
+            for call in tool_calls:
+                print(f"  {call.function.name}({call.function.arguments})  id={call.id}")
+
+        if not text and not tool_calls:
+            banner("STOPPED — empty reply")
+            print(
+                "The model returned neither text nor a tool call "
+                f"(finish_reason={choice.finish_reason!r}). There is nothing to "
+                "act on and nothing to report, so the loop stops here."
+            )
+            print(f"\ntotal tokens across {round_number} call(s): {spent}")
+            return 2
+
+        if not tool_calls:
+            banner("FINAL ANSWER")
+            print(text)
+            print(f"\ntotal tokens across {round_number} call(s): {spent}")
+            return 0
+
+        # Echo the assistant turn back as the provider sent it. exclude_unset
+        # keeps every field the provider actually set, extras included, and
+        # drops only defaults it never sent — so Gemini-style backends get
+        # their own fields back verbatim without us inventing nulls.
+        messages.append(message.model_dump(exclude_unset=True))
+
+        print("\ntool results:")
+        for call in tool_calls:
+            result = run_tool_call(call)
+            print(f"  --- {call.function.name} id={call.id} ---")
+            for line in result.splitlines():
+                print(f"  {line}")
+            messages.append(
+                {"role": "tool", "tool_call_id": call.id, "content": result}
+            )
+
+    banner(f"STOPPED — reached the limit of {MAX_LLM_CALLS} LLM calls")
+    print(
+        f"The model was still asking for tools after {MAX_LLM_CALLS} calls and "
+        "never produced a final answer. Either the question needs more signals "
+        "than this one tool provides, or the model is looping."
     )
-
-    banner("STEP 4 — final answer")
-    print(second.choices[0].message.content or "(empty reply)")
-    return 0
+    print(f"\ntotal tokens across {MAX_LLM_CALLS} call(s): {spent}")
+    return 3
 
 
 if __name__ == "__main__":
